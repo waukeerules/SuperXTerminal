@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use ironrdp_client::config::{ConfigBuilder, Destination};
+use ironrdp_client::config::{Config, ConfigBuilder, Destination};
 use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpOutputEvent};
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags, SynchronizeFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
@@ -220,84 +220,13 @@ pub fn rdp_open(
     let Some(password) = password.filter(|p| !p.is_empty()).or(target.password.clone()) else {
         return Err(PASSWORD_NEEDED.into());
     };
-    let password_for_gateway = password.clone();
     let address = format!("{}:{}", target.host, target.port);
     let options = &target.options;
     let fixed = options.display.as_deref() == Some("Fixed");
     let retina = options.retina == Some(true) && !fixed;
     let (width, height, scale) = desktop_size(options, width, height, scale);
-    let mut builder = ConfigBuilder::new()
-        .with_destination(Destination::new(address.clone()).map_err(|e| e.to_string())?)
-        .with_username(target.username.clone())
-        .with_password(password)
-        .with_client_name("SuperXTerminal")
-        // who's connecting, as the RDP client info says it: Microsoft's clients send their ActiveX control's path,
-        // which servers only log; the platform is macOS
-        .with_client_build(0)
-        .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
-        .with_platform(ironrdp_pdu::rdp::capability_sets::MajorPlatformType::OSX)
-        .with_desktop_width(width)
-        .with_desktop_height(height)
-        .with_desktop_scale_factor(scale)
-        // IronRDP draws 16 or 32 bits; SuperXPuTTY's 15 and 24 are the nearest
-        .with_color_depth(if options.color_depth.unwrap_or(32) <= 16 { 16 } else { 32 })
-        .with_credssp(true)
-        // Audio=0 plays here; 1 (on the remote computer) and 2 (don't play) send none here. This is also what tells
-        // the remote computer there's somewhere to play (off, it has no audio device at all), so it stays on though
-        // the engine's own handler, which it attaches, is replaced below by ours (rdp_sound.rs)
-        .with_sound(options.audio.unwrap_or(0) == 0)
-        // no bulk compression: IronRDP drops its decompressor when Windows re-activates the session (after the
-        // desktop is resized, e.g. going full screen) while Windows keeps compressing, and every update after is garbage
-        .with_compression(false);
-    if let Some(domain) = &target.domain {
-        builder = builder.with_domain(domain.clone());
-    }
-    // this computer's clipboard, as this channel's own backend in place of the engine's (rdp_clipboard.rs says why)
     let clipboard = (options.clipboard != Some(false)).then(crate::rdp_clipboard::Shared::default);
-    builder = builder.with_clipboard(ironrdp_client::config::ClipboardType::Disable);
-    if let Some(shared) = clipboard.clone() {
-        builder = builder.with_static_channel(move |_| {
-            use ironrdp_cliprdr::backend::CliprdrBackendFactory;
-            Some(ironrdp_cliprdr::CliprdrClient::new(crate::rdp_clipboard::Factory(shared.clone()).build_cliprdr_backend()))
-        });
-    }
-    // sound and this computer's drives: each is a channel, and Windows wants the two together ([`channels`])
-    let (sound, devices) = channels(options);
-    builder = match sound {
-        // our handler in place of the engine's own (rdp_sound.rs says why). A channel attached here takes the place
-        // of the engine's of the same kind (they're attached after its)
-        Some(Sound::Played) => {
-            builder.with_static_channel(|_| Some(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(crate::rdp_sound::Backend::new()))))
-        }
-        Some(Sound::Unheard) => builder.with_static_channel(|_| {
-            Some(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend)))
-        }),
-        None => builder,
-    };
-    builder = match devices {
-        // this computer's drives in the remote desktop's File Explorer (rdp_drives.rs), with the Drives option
-        Some(Devices::Drives) => {
-            let drives = crate::rdp_drives::local_drives();
-            let names: Vec<&str> = drives.iter().map(|drive| drive.name.as_str()).collect();
-            crate::applog::info(format!("Remote Desktop to {address} is offered this computer's drives: {}", names.join(", ")));
-            builder.with_static_channel(move |_| Some(crate::rdp_drives::channel(&drives)))
-        }
-        Some(Devices::Nothing) => builder.with_static_channel(|_| Some(crate::rdp_drives::no_devices())),
-        None => builder,
-    };
-    // RD Gateway, as SuperXPuTTY's: the session's own login is the gateway's too
-    if let Some(gateway) = options.gateway.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
-        let endpoint = if gateway.contains(':') { gateway.to_string() } else { format!("{gateway}:443") };
-        let gateway_user = match &target.domain {
-            Some(domain) => format!("{domain}\\{}", target.username),
-            None => target.username.clone(),
-        };
-        builder = builder
-            .with_transport(ironrdp_client::config::TransportKind::Gateway { endpoint })
-            .with_gateway_username(gateway_user)
-            .with_gateway_password(password_for_gateway.clone());
-    }
-    let config = builder.build().map_err(|e| e.to_string())?;
+    let config = connection(&target, &password, (width, height, scale), clipboard.as_ref())?;
     let (output, mut events) = mpsc::channel(32);
     let client = RdpClient::new(config, output);
     let input = client.input_sender();
@@ -309,15 +238,7 @@ pub fn rdp_open(
     crate::applog::info(format!("Remote Desktop to {address} as {} (session {id}) in {}", target.username, window.label()));
     send_json(&on_event, &RdpEvent::Connecting { host: address.clone() });
 
-    // the engine's loop isn't Send (its clipboard backend), so it gets a thread and a runtime of its own
-    let name = format!("rdp-{rdp_id}");
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime.block_on(client.run()),
-            Err(e) => crate::applog::error(format!("Remote Desktop couldn't start: {e}")),
-        })
-        .map_err(|e| e.to_string())?;
+    run(client, rdp_id)?;
     tauri::async_runtime::spawn(async move {
         let mut last: Vec<u32> = Vec::new();
         let (mut last_w, mut last_h) = (0u16, 0u16);
@@ -383,6 +304,102 @@ pub fn rdp_open(
         }
     });
     Ok(Opened { id: rdp_id, width, height, fixed, smart_sizing: options.smart_sizing != Some(false), scale, keyboard: options.keyboard.unwrap_or(1) })
+}
+
+/// The connection to `target` as IronRDP's client engine takes it: the login, a desktop of this width, height and scale,
+/// and the channels for the clipboard, sound and drives.
+fn connection(
+    target: &Target,
+    password: &str,
+    (width, height, scale): (u16, u16, u32),
+    clipboard: Option<&crate::rdp_clipboard::Shared>,
+) -> Result<Config, String> {
+    let address = format!("{}:{}", target.host, target.port);
+    let options = &target.options;
+    let mut builder = ConfigBuilder::new()
+        .with_destination(Destination::new(address.clone()).map_err(|e| e.to_string())?)
+        .with_username(target.username.clone())
+        .with_password(password.to_string())
+        .with_client_name("SuperXTerminal")
+        // who's connecting, as the RDP client info says it: Microsoft's clients send their ActiveX control's path,
+        // which servers only log; the platform is macOS
+        .with_client_build(0)
+        .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
+        .with_platform(ironrdp_pdu::rdp::capability_sets::MajorPlatformType::OSX)
+        .with_desktop_width(width)
+        .with_desktop_height(height)
+        .with_desktop_scale_factor(scale)
+        // IronRDP draws 16 or 32 bits; SuperXPuTTY's 15 and 24 are the nearest
+        .with_color_depth(if options.color_depth.unwrap_or(32) <= 16 { 16 } else { 32 })
+        .with_credssp(true)
+        // Audio=0 plays here; 1 (on the remote computer) and 2 (don't play) send none here. This is also what tells
+        // the remote computer there's somewhere to play (off, it has no audio device at all), so it stays on though
+        // the engine's own handler, which it attaches, is replaced below by ours (rdp_sound.rs)
+        .with_sound(options.audio.unwrap_or(0) == 0)
+        // no bulk compression: IronRDP drops its decompressor when Windows re-activates the session (after the
+        // desktop is resized, e.g. going full screen) while Windows keeps compressing, and every update after is garbage
+        .with_compression(false);
+    if let Some(domain) = &target.domain {
+        builder = builder.with_domain(domain.clone());
+    }
+    // this computer's clipboard, as this channel's own backend in place of the engine's (rdp_clipboard.rs says why)
+    builder = builder.with_clipboard(ironrdp_client::config::ClipboardType::Disable);
+    if let Some(shared) = clipboard.cloned() {
+        builder = builder.with_static_channel(move |_| {
+            use ironrdp_cliprdr::backend::CliprdrBackendFactory;
+            Some(ironrdp_cliprdr::CliprdrClient::new(crate::rdp_clipboard::Factory(shared.clone()).build_cliprdr_backend()))
+        });
+    }
+    // sound and this computer's drives: each is a channel, and Windows wants the two together ([`channels`])
+    let (sound, devices) = channels(options);
+    builder = match sound {
+        // our handler in place of the engine's own (rdp_sound.rs says why). A channel attached here takes the place
+        // of the engine's of the same kind (they're attached after its)
+        Some(Sound::Played) => {
+            builder.with_static_channel(|_| Some(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(crate::rdp_sound::Backend::new()))))
+        }
+        Some(Sound::Unheard) => builder.with_static_channel(|_| {
+            Some(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend)))
+        }),
+        None => builder,
+    };
+    builder = match devices {
+        // this computer's drives in the remote desktop's File Explorer (rdp_drives.rs), with the Drives option
+        Some(Devices::Drives) => {
+            let drives = crate::rdp_drives::local_drives();
+            let names: Vec<&str> = drives.iter().map(|drive| drive.name.as_str()).collect();
+            crate::applog::info(format!("Remote Desktop to {address} is offered this computer's drives: {}", names.join(", ")));
+            builder.with_static_channel(move |_| Some(crate::rdp_drives::channel(&drives)))
+        }
+        Some(Devices::Nothing) => builder.with_static_channel(|_| Some(crate::rdp_drives::no_devices())),
+        None => builder,
+    };
+    // RD Gateway, as SuperXPuTTY's: the session's own login is the gateway's too
+    if let Some(gateway) = options.gateway.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        let endpoint = if gateway.contains(':') { gateway.to_string() } else { format!("{gateway}:443") };
+        let gateway_user = match &target.domain {
+            Some(domain) => format!("{domain}\\{}", target.username),
+            None => target.username.clone(),
+        };
+        builder = builder
+            .with_transport(ironrdp_client::config::TransportKind::Gateway { endpoint })
+            .with_gateway_username(gateway_user)
+            .with_gateway_password(password.to_string());
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Run a connection's engine until it ends. Its loop isn't Send (its clipboard backend), so it gets a thread and a
+/// runtime of its own
+fn run(client: RdpClient, rdp_id: u32) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name(format!("rdp-{rdp_id}"))
+        .spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime.block_on(client.run()),
+            Err(e) => crate::applog::error(format!("Remote Desktop couldn't start: {e}")),
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// What the sound channel (RDPSND) of a session does with the remote computer's sound

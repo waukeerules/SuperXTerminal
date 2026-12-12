@@ -5,6 +5,9 @@
 //! chooses it. So a domain controller is looked for and tried here first ([`config`]), as IronRDP would wait for one
 //! that can't be reached (a VPN that's off, an RD Gateway) without a limit; and when Kerberos fails all the same, for a
 //! reason of its own ([`kerberos_failed`]), rdp.rs connects once more with NTLM.
+//!
+//! From outside the network, where the controller can't be reached, a session can name a KDC proxy: a web server (often
+//! the RD Gateway) that passes the Kerberos messages on to it over https.
 
 use std::error::Error;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -13,6 +16,7 @@ use std::time::Duration;
 
 use ironrdp_connector::credssp::KerberosConfig;
 use ironrdp_connector::sspi::{self, ErrorKind};
+use reqwest::Url;
 
 /// How long finding and reaching a domain controller may hold up the connection, the DNS lookup included
 const LIMIT: Duration = Duration::from_secs(3);
@@ -20,9 +24,9 @@ const LIMIT: Duration = Duration::from_secs(3);
 const KERBEROS_PORT: u16 = 88;
 
 /// What IronRDP needs to log in with Kerberos, when `host` and the login are ones it can work for and the domain has a
-/// controller that answers; None for NTLM.
-pub fn config(host: &str, domain: Option<&str>, username: &str) -> Option<KerberosConfig> {
-    config_from(host, domain, username, LIMIT, |realm| sspi::detect_kdc_url(realm).map(String::from))
+/// controller that answers; None for NTLM. `proxy` is the session's KDC proxy, "" for none.
+pub fn config(host: &str, domain: Option<&str>, username: &str, proxy: &str) -> Option<KerberosConfig> {
+    config_from(host, domain, username, proxy, LIMIT, sspi::detect_kdc_url)
 }
 
 /// [`config`], with `find` giving the address of a domain's controller ("tcp://dc.corp.local:88")
@@ -30,17 +34,53 @@ fn config_from(
     host: &str,
     domain: Option<&str>,
     username: &str,
+    proxy: &str,
     limit: Duration,
-    find: impl Fn(&str) -> Option<String> + Send + 'static,
+    find: impl Fn(&str) -> Option<Url> + Send + 'static,
 ) -> Option<KerberosConfig> {
     let realm = realm(host, domain, username)?;
-    let Some(controller) = answering_controller(realm.clone(), limit, find) else {
+    // the proxy first, as the session asks for it; inside the network, where it may not answer, the controller itself
+    let Some(tickets) = answering_proxy(proxy, limit).or_else(|| answering_controller(realm.clone(), limit, find)) else {
         crate::applog::info(format!("Remote Desktop to {host}: no domain controller of {realm} answers, so it logs in with NTLM"));
         return None;
     };
-    crate::applog::info(format!("Remote Desktop to {host} logs in with Kerberos, from {controller}"));
-    // the address found is given, so IronRDP uses the controller that answered rather than looking again
-    KerberosConfig::new(Some(controller), "SuperXTerminal".into()).ok()
+    crate::applog::info(format!("Remote Desktop to {host} logs in with Kerberos, from {tickets}"));
+    // the address found is given, so IronRDP uses the one that answered rather than looking again
+    Some(KerberosConfig { kdc_proxy_url: Some(tickets), hostname: "SuperXTerminal".into() })
+}
+
+/// The address of the KDC proxy a session names: a computer's name (and port) alone is one at the usual place,
+/// /KdcProxy. None for no proxy, or one that isn't https: the password could be guessed from what's sent to it.
+fn proxy_address(proxy: &str) -> Option<Url> {
+    let proxy = proxy.trim();
+    if proxy.is_empty() {
+        return None;
+    }
+    let address = if proxy.contains("://") { proxy.to_string() } else { format!("https://{proxy}/KdcProxy") };
+    Url::parse(&address).ok().filter(|url| url.scheme() == "https")
+}
+
+/// The address of the session's KDC proxy, if it takes a connection within `limit`
+fn answering_proxy(proxy: &str, limit: Duration) -> Option<Url> {
+    if proxy.trim().is_empty() {
+        return None;
+    }
+    let Some(address) = proxy_address(proxy) else {
+        crate::applog::warn(format!("The KDC proxy {proxy} isn't a computer's name or an https address, so it isn't used"));
+        return None;
+    };
+    let answering = within(limit, move || answers(&address, limit).then_some(address));
+    if answering.is_none() {
+        crate::applog::warn(format!("The KDC proxy {proxy} doesn't answer"));
+    }
+    answering
+}
+
+/// The computer's name of the session's KDC proxy, as an .rdp file has it (kdcproxyname); None for no proxy
+pub fn proxy_name(proxy: &str) -> Option<String> {
+    let address = proxy_address(proxy)?;
+    let name = address.host_str()?;
+    Some(address.port().map_or(name.to_string(), |port| format!("{name}:{port}")))
 }
 
 /// Whether a connection tried with Kerberos failed for a reason of Kerberos's own, which NTLM may do without: the
@@ -62,47 +102,50 @@ pub fn kerberos_failed(error: &(dyn Error + 'static)) -> bool {
                         | ErrorKind::NoTgtReply
                 );
         }
+        // the KDC proxy couldn't be asked, or answered with an error: nothing else in the login goes over the web
+        if error.is::<reqwest::Error>() {
+            return true;
+        }
         cause = error.source();
     }
     false
 }
 
-/// The Kerberos realm (the domain's DNS name in capitals) to log in to, or None where Kerberos can't work: a computer
-/// given by its IP address (Kerberos knows computers by name), a local account, or a domain's short name ("CORP"),
-/// which DNS has no controllers under, so that looking would only hold up every such login.
+/// The Kerberos realm (the domain's name in capitals) to log in to, or None where Kerberos can't work: a computer
+/// given by its IP address (Kerberos knows computers by name), or a local account.
 fn realm(host: &str, domain: Option<&str>, username: &str) -> Option<String> {
     if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
         return None;
     }
     let domain = domain.or_else(|| username.rsplit_once('@').map(|(_, domain)| domain))?;
-    domain.contains('.').then(|| domain.to_uppercase())
+    (!domain.is_empty()).then(|| domain.to_uppercase())
 }
 
-/// The address `find` gives for the realm's controller, if it takes a connection within `limit`. On a thread of its
-/// own, as the system's DNS lookup has no limit to set: one that's still waiting is left to end by itself.
-fn answering_controller(
-    realm: String,
-    limit: Duration,
-    find: impl Fn(&str) -> Option<String> + Send + 'static,
-) -> Option<String> {
+/// The address `find` gives for the realm's controller, if it takes a connection within `limit`. One offered over UDP
+/// alone doesn't count: IronRDP sends those from 127.0.0.1, which reaches no other computer.
+fn answering_controller(realm: String, limit: Duration, find: impl Fn(&str) -> Option<Url> + Send + 'static) -> Option<Url> {
+    // DNS has no controllers under a domain's short name ("CORP"): looking would only hold up every such login
+    if !realm.contains('.') {
+        return None;
+    }
+    within(limit, move || find(&realm).filter(|address| address.scheme() == "tcp" && answers(address, limit)))
+}
+
+/// What `look` gives, if it's done within `limit`. On a thread of its own, as the system's DNS lookup has no limit to
+/// set: one that's still waiting is left to end by itself.
+fn within<T: Send + 'static>(limit: Duration, look: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
     let (tell, told) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tell.send(find(&realm).filter(|address| answers(address, limit)));
+        let _ = tell.send(look());
     });
     told.recv_timeout(limit).ok().flatten()
 }
 
-/// Whether the controller at `address` takes a TCP connection. One offered over UDP alone doesn't count: IronRDP
-/// sends those from 127.0.0.1, which reaches no other computer.
-fn answers(address: &str, limit: Duration) -> bool {
-    let Some(place) = address.strip_prefix("tcp://") else { return false };
-    let place = place.trim_end_matches('/');
-    let with_port = if place.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok()) {
-        place.to_string()
-    } else {
-        format!("{place}:{KERBEROS_PORT}")
-    };
-    let Ok(mut addresses) = with_port.to_socket_addrs() else { return false };
+/// Whether the computer at `address` takes a TCP connection
+fn answers(address: &Url, limit: Duration) -> bool {
+    let Some(name) = address.host_str() else { return false };
+    let port = address.port_or_known_default().unwrap_or(KERBEROS_PORT);
+    let Ok(mut addresses) = (name.trim_matches(['[', ']']), port).to_socket_addrs() else { return false };
     addresses.any(|a| TcpStream::connect_timeout(&a, limit).is_ok())
 }
 
@@ -114,7 +157,7 @@ pub fn ntlm_refused(error: &str) -> Option<String> {
         format!(
             "The remote computer doesn't seem to accept NTLM logins, only Kerberos. For Kerberos, the session's host \
              must be the computer's full name (server.corp.local), not an IP address, the username must have the \
-             domain's full name (user@corp.local), and the domain controller must be reachable from here. ({error})"
+             domain's full name (user@corp.local), and the domain controller must be reachable from here, or through a KDC proxy (RDP options). ({error})"
         )
     })
 }
@@ -137,7 +180,7 @@ mod tests {
 
     /// What [`config`] gives, with the domain's controller at `controller`
     fn config(host: &str, domain: Option<&str>, username: &str, controller: Option<String>) -> Option<KerberosConfig> {
-        config_from(host, domain, username, PLENTY, move |_| controller.clone())
+        config_from(host, domain, username, "", PLENTY, move |_| Some(Url::parse(controller.as_ref()?).unwrap()))
     }
 
     /// Whether the login's first message to the remote computer offers Kerberos, as IronRDP's client engine makes it
@@ -201,10 +244,71 @@ mod tests {
         let waiting = std::sync::Mutex::new(waiting);
         let found = answering_controller("CORP.LOCAL".into(), Duration::from_millis(50), move |_| {
             let _ = waiting.lock().unwrap().recv();
-            Some("tcp://127.0.0.1:88".into())
+            Url::parse("tcp://127.0.0.1:88").ok()
         });
         assert_eq!(found, None);
         drop(done);
+    }
+
+    #[test]
+    fn a_session_with_a_kdc_proxy_logs_in_with_kerberos_from_it() {
+        let (_open, address) = controller();
+        let proxy = address.replace("tcp://", "");
+        // a domain's short name is enough here, as the proxy knows its domain
+        for (domain, username) in [(None, "me@corp.local"), (Some("CORP"), "me")] {
+            let kerberos = config_from("server.corp.local", domain, username, &proxy, PLENTY, |_| None).expect("the proxy answers");
+            assert_eq!(kerberos.kdc_proxy_url.as_ref().unwrap().as_str(), format!("https://{proxy}/KdcProxy"));
+            assert!(offers_kerberos("server.corp.local", domain, username, Some(kerberos)));
+        }
+    }
+
+    #[test]
+    fn a_kdc_proxy_that_doesnt_answer_leaves_the_domain_controller_to_ask() {
+        let (closed, gone) = controller();
+        drop(closed);
+        let (_open, address) = controller();
+        let found = Url::parse(&address).unwrap();
+        let kerberos = config_from("server.corp.local", None, "me@corp.local", &gone.replace("tcp://", ""), PLENTY, move |_| Some(found.clone()));
+        assert_eq!(kerberos.unwrap().kdc_proxy_url.unwrap().as_str(), address);
+    }
+
+    #[test]
+    fn a_kdc_proxy_is_a_name_or_an_https_address() {
+        let address = |proxy| proxy_address(proxy).map(String::from);
+        assert_eq!(address(" rdg.corp.com ").as_deref(), Some("https://rdg.corp.com/KdcProxy"));
+        assert_eq!(address("rdg.corp.com:8443").as_deref(), Some("https://rdg.corp.com:8443/KdcProxy"));
+        assert_eq!(address("https://kdc.corp.com/other").as_deref(), Some("https://kdc.corp.com/other"));
+        assert_eq!(address("http://kdc.corp.com/KdcProxy"), None);
+        assert_eq!(address(""), None);
+        assert_eq!(proxy_name("https://kdc.corp.com:8443/KdcProxy").as_deref(), Some("kdc.corp.com:8443"));
+    }
+
+    /// IronRDP's own web client, as its engine makes it, asks a stand-in for the proxy on this computer: without TLS
+    /// built in, it fails before it connects. The stand-in hangs up after the first bytes, as a broken proxy would.
+    #[test]
+    fn the_kdc_proxy_is_asked_over_tls_and_its_failure_leaves_ntlm() {
+        use std::io::{Read, Write};
+
+        use sspi::network_client::NetworkProtocol;
+
+        let (listener, address) = controller();
+        let first = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut first = [0; 1];
+            stream.read_exact(&mut first).unwrap();
+            first[0]
+        });
+        let url = proxy_address(&address.replace("tcp://", "")).unwrap();
+        let request = sspi::NetworkRequest { protocol: NetworkProtocol::Https, url, data: vec![1, 2, 3] };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut client = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+        let error = runtime.block_on(client.send_request(&request)).expect_err("the stand-in hung up");
+        assert!(kerberos_failed(&error), "{error}");
+        // a client that never connected has left the stand-in waiting: something that isn't TLS ends it
+        if let Ok(mut stream) = TcpStream::connect(address.trim_start_matches("tcp://")) {
+            let _ = stream.write_all(&[0]);
+        }
+        assert_eq!(first.join().unwrap(), 0x16, "the start of a TLS handshake");
     }
 
     #[test]

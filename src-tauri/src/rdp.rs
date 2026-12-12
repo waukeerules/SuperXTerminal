@@ -227,7 +227,12 @@ pub fn rdp_open(
     let (width, height, scale) = desktop_size(options, width, height, scale);
     let clipboard = (options.clipboard != Some(false)).then(crate::rdp_clipboard::Shared::default);
     // Kerberos where the domain has it (rdp_kerberos.rs), and the same connection with NTLM for when it fails
-    let kerberos = crate::rdp_kerberos::config(&target.host, target.domain.as_deref(), &target.username);
+    let kerberos = crate::rdp_kerberos::config(
+        &target.host,
+        target.domain.as_deref(),
+        &target.username,
+        options.kdc_proxy.as_deref().unwrap_or_default(),
+    );
     let desktop = (width, height, scale);
     let mut with_ntlm = match &kerberos {
         Some(_) => Some(connection(&target, &password, desktop, clipboard.as_ref(), None)?),

@@ -50,6 +50,9 @@ pub fn rdp_file(session: &StoredSession, host: &str, username: &str, defaults: &
         lines.push(format!("gatewayhostname:s:{gateway}"));
         lines.push("gatewayusagemethod:i:1".into());
     }
+    if let Some(proxy) = o.kdc_proxy.as_deref().and_then(crate::rdp_kerberos::proxy_name) {
+        lines.push(format!("kdcproxyname:s:{proxy}"));
+    }
     lines.join("\r\n") + "\r\n"
 }
 
@@ -170,11 +173,11 @@ mod tests {
             attributes: vec![
                 ("SessionName".into(), "Win".into()),
                 ("Port".into(), "3390".into()),
-                ("RdpOptions".into(), "Display=Fixed;Width=1280;Height=800;Clipboard=0;Gateway=gw.example.com".into()),
+                ("RdpOptions".into(), "Display=Fixed;Width=1280;Height=800;Clipboard=0;Gateway=gw.example.com;KdcProxy=https://kdc.example.com/KdcProxy".into()),
             ],
         };
         let file = rdp_file(&session, "10.0.0.5", "me", "ColorDepth=16");
-        for line in ["full address:s:10.0.0.5:3390", "username:s:me", "desktopwidth:i:1280", "redirectclipboard:i:0", "gatewayhostname:s:gw.example.com", "session bpp:i:16"] {
+        for line in ["full address:s:10.0.0.5:3390", "username:s:me", "desktopwidth:i:1280", "redirectclipboard:i:0", "gatewayhostname:s:gw.example.com", "kdcproxyname:s:kdc.example.com", "session bpp:i:16"] {
             assert!(file.contains(line), "{line} in {file}");
         }
     }

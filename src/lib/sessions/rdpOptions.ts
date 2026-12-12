@@ -1,7 +1,8 @@
 /**
  * Remote Desktop options, as SuperXPuTTY's RdpOptions (rdp_options.rs on the Rust side): "Key=Value;Key=Value" with
  * only the options that are set. Settings > Remote Desktop holds the user's defaults; a session's RdpOptions attribute
- * (Edit Session > RDP options…) holds its own, laid over them. `Retina` is the Mac's own; SuperXPuTTY skips it.
+ * (Edit Session > RDP options…) holds its own, laid over them. `Retina` (the Mac's) and `KdcProxy` are SuperXTerminal's own; SuperXPuTTY
+ * skips them.
  */
 
 /** A session's or the user's RDP options; an option left out is Default (the user's, then Remote Desktop's own) */
@@ -24,6 +25,8 @@ export interface RdpOptions {
   /** Server authentication: 0 connect anyway, 1 don't connect, 2 warn */
   authentication?: number;
   gateway?: string;
+  /** Where Kerberos tickets come from when the domain controller can't be reached: a name, or an https address */
+  kdcProxy?: string;
   console?: boolean;
   /** The desktop at the screen's full Retina resolution */
   retina?: boolean;
@@ -50,6 +53,7 @@ const KEYS: [keyof RdpOptions, string, "text" | "number" | "flag"][] = [
   ["keyboard", "Keyboard", "number"],
   ["authentication", "Authentication", "number"],
   ["gateway", "Gateway", "text"],
+  ["kdcProxy", "KdcProxy", "text"],
   ["console", "Console", "flag"],
   ["retina", "Retina", "flag"],
 ];
@@ -59,7 +63,7 @@ const KEYS: [keyof RdpOptions, string, "text" | "number" | "flag"][] = [
 export const BUILT_IN_DEFAULTS: Required<RdpOptions> = {
   display: "FitTab", width: 1920, height: 1080, colorDepth: 32, smartSizing: true, clipboard: true, drives: false,
   printers: false, smartCards: false, microphone: false, audio: 0, keyboard: 1, authentication: 2, gateway: "",
-  console: false, retina: false,
+  kdcProxy: "", console: false, retina: false,
 };
 
 /** Read "Key=Value;Key=Value"; unknown keys and bad values are skipped */

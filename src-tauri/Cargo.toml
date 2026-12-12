@@ -39,6 +39,9 @@ serde_json = "1"
 tauri-plugin-single-instance = "2"
 ironrdp-client = { version = "0.1", features = ["native-tls", "sound", "clipboard", "gateway"] }
 ironrdp-pdu = "0.9"
+# the web client IronRDP asks a KDC proxy for Kerberos tickets with (rdp_kerberos.rs), the version ironrdp-tokio uses:
+# named here to turn on TLS, the system's own, which IronRDP leaves off and every KDC proxy needs
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 ironrdp-graphics = "0.9"
 smallvec = "1"
 ironrdp-cliprdr = "0.7"
@@ -116,4 +119,6 @@ ironrdp-connector = { path = "patches/ironrdp-connector" }
 
 # the tests of clipboard_forms.rs make and read a PNG on every system, though only the Mac's build uses it
 [dev-dependencies]
+# the web client IronRDP's engine asks a KDC proxy with, which rdp_kerberos.rs's tests point at a stand-in
+ironrdp-tokio = { version = "0.10", features = ["reqwest"] }
 png = "0.18"

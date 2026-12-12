@@ -134,6 +134,12 @@
           onchange={(e) => { const g = e.currentTarget.value.trim(); value.gateway = g === "" && session ? undefined : g; onChange(); }} />
       </label>
     </div>
+    <div class="row">
+      <label class="grow" title="Only for Kerberos logins from outside the network, where the domain controller can't be reached. Often the same computer as the RD Gateway.">KDC proxy:
+        <input value={value.kdcProxy ?? ""} placeholder={session ? `Default (${defaults!.kdcProxy || "no proxy"})` : "none; e.g. rdg.example.com or https://rdg.example.com/KdcProxy"}
+          onchange={(e) => { const p = e.currentTarget.value.trim(); value.kdcProxy = p === "" && session ? undefined : p; onChange(); }} />
+      </label>
+    </div>
     {@render flag("console", "Connect to the admin (console) session", true)}
   </fieldset>
 

@@ -1,6 +1,7 @@
 //! Remote Desktop options, as SuperXPuTTY's RdpOptions: the defaults (Settings > Remote Desktop, its Options > RDP)
 //! with a session's own (its `RdpOptions` attribute, Edit Session's RDP options…) laid over them, in its format,
 //! "Key=Value;Key=Value", so a session shared with SuperXPuTTY keeps them both ways. `Retina` is the Mac's own;
+//! `KdcProxy` is SuperXTerminal's own too;
 //! SuperXPuTTY skips keys it doesn't know.
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,9 @@ pub struct RdpOptions {
     /// Server authentication: 0 connect anyway, 1 don't connect, 2 warn
     pub authentication: Option<u32>,
     pub gateway: Option<String>,
+    /// Where to get Kerberos tickets when the domain controller can't be reached from here: a computer's name, or the
+    /// proxy's whole https address (rdp_kerberos.rs)
+    pub kdc_proxy: Option<String>,
     pub console: Option<bool>,
     /// The desktop at the screen's full Retina resolution (the Mac's own)
     pub retina: Option<bool>,
@@ -51,6 +55,7 @@ impl RdpOptions {
             keyboard: Some(1),
             authentication: Some(2),
             gateway: Some(String::new()),
+            kdc_proxy: Some(String::new()),
             console: Some(false),
             retina: Some(false),
         }
@@ -83,6 +88,7 @@ impl RdpOptions {
                 "Keyboard" => o.keyboard = int(value),
                 "Authentication" => o.authentication = int(value),
                 "Gateway" => o.gateway = Some(value.to_string()),
+                "KdcProxy" => o.kdc_proxy = Some(value.to_string()),
                 "Console" => o.console = flag(value),
                 "Retina" => o.retina = flag(value),
                 _ => {}
@@ -117,6 +123,7 @@ impl RdpOptions {
         add("Keyboard", n(self.keyboard));
         add("Authentication", n(self.authentication));
         add("Gateway", self.gateway.clone());
+        add("KdcProxy", self.kdc_proxy.clone());
         add("Console", b(self.console));
         add("Retina", b(self.retina));
         pairs.join(";")
@@ -139,6 +146,7 @@ impl RdpOptions {
             keyboard: over.keyboard.or(self.keyboard),
             authentication: over.authentication.or(self.authentication),
             gateway: over.gateway.clone().or_else(|| self.gateway.clone()),
+            kdc_proxy: over.kdc_proxy.clone().or_else(|| self.kdc_proxy.clone()),
             console: over.console.or(self.console),
             retina: over.retina.or(self.retina),
         }
@@ -153,6 +161,14 @@ impl RdpOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_kdc_proxy_is_kept_and_comes_before_the_defaults() {
+        let text = "KdcProxy=https://kdc.corp.com/KdcProxy";
+        assert_eq!(RdpOptions::parse(text).format(), text);
+        let used = |session: &str| RdpOptions::effective("KdcProxy=rdg.corp.com", session).kdc_proxy.unwrap();
+        assert_eq!((used(""), used(text)), ("rdg.corp.com".into(), "https://kdc.corp.com/KdcProxy".into()));
+    }
 
     #[test]
     fn reads_and_writes_superxputty_options() {

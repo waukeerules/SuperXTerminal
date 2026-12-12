@@ -39,11 +39,12 @@ crate = "error-code"
 unmaintained = "none"
 # Each advisory let through is also in docs/DEPENDENCIES.md ("What's set aside"): keep the two the same.
 ignore = [
-  # The Marvin attack: timing that leaks an RSA private key while it decrypts, in the rsa crate, which has no fixed
-  # version. It comes in through IronRDP (picky, sspi, winscard). The Remote Desktop client only encrypts to the
-  # server's public key (NLA's CredSSP); it never decrypts or signs with a private RSA key of its own, as smart card
-  # logins, the one path that would, aren't used. Look again when rsa 0.10 is released or IronRDP moves on.
-  { id = "RUSTSEC-2023-0071", reason = "rsa has no fix; IronRDP's client uses only the server's public key" },
+  # The Marvin attack: timing that leaks an RSA private key while it decrypts, in the rsa crate. Fixed in 0.10.0, but
+  # it comes in through IronRDP (picky, sspi, winscard), which wants exactly 0.10.0-rc.18. The Remote Desktop client
+  # only encrypts to the server's public key (NLA's CredSSP); it never decrypts or signs with a private RSA key of its
+  # own: smart card logins, which would, aren't used, and Azure AD logins, which could on Windows, stay with NTLM
+  # (rdp_kerberos.rs). Look again when IronRDP takes rsa 0.10.0.
+  { id = "RUSTSEC-2023-0071", reason = "IronRDP pins the version; its client uses only the server's public key" },
   # Wrong results from curve25519-dalek's AVX-512 code. It comes in through IronRDP, whose picky wants exactly the
   # version 5.0.0-rc.1, so the fixed 5.1.0 can't be taken. That version has the AVX-512 code only when built with a
   # nightly Rust and --cfg curve25519_dalek_backend="unstable_avx512": SuperXTerminal is built with stable Rust and

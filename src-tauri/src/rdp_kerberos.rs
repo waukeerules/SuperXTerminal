@@ -22,6 +22,10 @@ use reqwest::Url;
 const LIMIT: Duration = Duration::from_secs(3);
 /// The port a domain controller answers Kerberos on, where its address names none
 const KERBEROS_PORT: u16 = 88;
+/// The domain Windows gives accounts of Azure AD (Entra ID), which has no domain controller to ask for tickets. Offered
+/// Kerberos, IronRDP could also log such an account in by signing with this PC's own RSA key, through the rsa crate with
+/// the Marvin attack's weakness (RUSTSEC-2023-0071, set aside in deny.toml because no such key is used).
+const AZURE_AD: &str = "AzureAD";
 
 /// What IronRDP needs to log in with Kerberos, when `host` and the login are ones it can work for and the domain has a
 /// controller that answers; None for NTLM. `proxy` is the session's KDC proxy, "" for none.
@@ -112,13 +116,14 @@ pub fn kerberos_failed(error: &(dyn Error + 'static)) -> bool {
 }
 
 /// The Kerberos realm (the domain's name in capitals) to log in to, or None where Kerberos can't work: a computer
-/// given by its IP address (Kerberos knows computers by name), or a local account.
+/// given by its IP address (Kerberos knows computers by name), a local account, or an
+/// Azure AD one ([`AZURE_AD`]).
 fn realm(host: &str, domain: Option<&str>, username: &str) -> Option<String> {
     if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
         return None;
     }
     let domain = domain.or_else(|| username.rsplit_once('@').map(|(_, domain)| domain))?;
-    (!domain.is_empty()).then(|| domain.to_uppercase())
+    (!domain.is_empty() && !domain.eq_ignore_ascii_case(AZURE_AD)).then(|| domain.to_uppercase())
 }
 
 /// The address `find` gives for the realm's controller, if it takes a connection within `limit`. One offered over UDP
@@ -259,6 +264,15 @@ mod tests {
             let kerberos = config_from("server.corp.local", domain, username, &proxy, PLENTY, |_| None).expect("the proxy answers");
             assert_eq!(kerberos.kdc_proxy_url.as_ref().unwrap().as_str(), format!("https://{proxy}/KdcProxy"));
             assert!(offers_kerberos("server.corp.local", domain, username, Some(kerberos)));
+        }
+    }
+
+    #[test]
+    fn an_azure_ad_login_stays_with_ntlm_though_a_kdc_proxy_answers() {
+        let (_open, address) = controller();
+        let proxy = address.replace("tcp://", "");
+        for (domain, username) in [(Some("AzureAD"), "me"), (Some("azuread"), "me"), (None, "me@AzureAD")] {
+            assert!(config_from("server.corp.local", domain, username, &proxy, PLENTY, |_| None).is_none(), "{domain:?} {username}");
         }
     }
 

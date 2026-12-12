@@ -1,8 +1,11 @@
 // A tab's right-click menu: its Save session as... item, for a tab opened from a session or from Quick connect; its Tunnels... item, which shows the session's tunnels, or is greyed saying where to add
-// them; Grid View, ticked while it's on; and the Close items, greyed by the tabs they'd close. The tab area is stood in for by an object with what the menu reads of it, the window by the menu's host.
-import { describe, expect, it, vi } from "vitest";
+// them; Grid View, ticked while it's on; Paste on Right-Click, which every terminal follows (settings_save is stood in for by mockIPC); and the Close items, greyed by the tabs they'd close. The tab area is stood in for by an object with what the menu reads of it, the window by the menu's host.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { tabMenu, type TabMenuHost } from "./tabMenu";
 import type { TabArea } from "./TabArea";
+import { onPrefsChanged, pref } from "../terminal/prefs";
+import { settings } from "../settings/store.svelte";
 
 /**
  * The menu of a terminal tab whose session opened these tunnels, in a window with Grid View on or off; with the
@@ -76,6 +79,28 @@ describe("a tab's Grid View item", () => {
     expect(off.named("Grid View")?.checked).toBe(false);
     off.named("Grid View")!.action!();
     expect(off.gridView).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("a tab's Paste on Right-Click item", () => {
+  afterEach(() => {
+    settings.terminalPrefs = {};
+  });
+
+  it("turns it on and off for every terminal, and is ticked while it's on", async () => {
+    mockIPC((cmd, args) => (cmd === "settings_save" ? (args as { settings: unknown }).settings : null));
+    const told: string[] = [];
+    const stop = onPrefsChanged((prefs) => told.push(prefs.rightClickPaste));
+    const item = () => menuWith([]).named("Paste on Right-Click")!;
+    expect(item().checked).toBe(false);
+    item().action!();
+    await vi.waitFor(() => expect(told).toEqual(["true"]));
+    expect(pref("rightClickPaste")).toBe("true");
+    expect(item().checked).toBe(true);
+    item().action!();
+    await vi.waitFor(() => expect(told).toEqual(["true", "false"]));
+    expect(item().checked).toBe(false);
+    stop();
   });
 });
 

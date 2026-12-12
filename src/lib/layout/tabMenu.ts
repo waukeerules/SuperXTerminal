@@ -1,12 +1,14 @@
 /**
  * A tab's right-click menu, as SuperXPuTTY's ctlPuttyPanel menu for the built-in terminal: New session (every
  * session, by folder), Duplicate, Copy host address, Save session as, Tunnels (the session's, TunnelsPanel); Rename
- * tab, Refresh tab, Accept commands; the output items (M4); Send Key and Special Command; Copy all, Restart (or Reconnect), Clear scrollback, Reset;
+ * tab, Refresh tab, Accept commands; the output items (M4); Send Key and Special Command; Copy all, Paste on
+ * Right-Click (a preference for every tab, also in the terminal's own menu), Restart (or Reconnect), Clear scrollback, Reset;
  * Close, Close others, Close others to the right, Close all. A Remote Desktop tab has its own (rdpMenu).
  */
 import type { MenuItem } from "../ui/Menu.svelte";
 import type { SessionView } from "../sessions/api";
 import type { TabArea } from "./TabArea";
+import { pref, setPrefs } from "../terminal/prefs";
 import { specialCommands, type QuickConnect } from "../terminal/PageHost";
 import type { RdpHost } from "../terminal/RdpHost";
 import { shortcutLabel } from "../shortcuts";
@@ -102,6 +104,12 @@ function closeItems(tabs: TabArea, id: string): MenuItem[] {
   ];
 }
 
+/** Paste on Right-Click, ticked while it's on: the preference every tab follows, as in the terminal's own menu */
+function rightClickPasteItem(): MenuItem {
+  const on = pref("rightClickPaste") === "true";
+  return { label: "Paste on Right-Click", checked: on, action: () => void setPrefs({ rightClickPaste: String(!on) }) };
+}
+
 /** The menu for the tab `id` */
 export function tabMenu(host: TabMenuHost, id: string): MenuItem[] {
   const rdp = host.tabs.rdpHosts.get(id);
@@ -191,6 +199,7 @@ export function tabMenu(host: TabMenuHost, id: string): MenuItem[] {
       : []),
     { separator: true },
     { label: "Copy all to clipboard", action: () => tab.host.action("copyAll") },
+    rightClickPasteItem(),
     ...(tab.host.isReconnecting ? [{ label: "Stop Reconnecting", action: () => tab.host.stopReconnecting() }] : []),
     tab.host.isEnded
       ? { label: "Reconnect", action: () => void tab.host.reconnect() }

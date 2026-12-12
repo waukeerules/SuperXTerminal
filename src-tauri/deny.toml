@@ -44,6 +44,11 @@ ignore = [
   # server's public key (NLA's CredSSP); it never decrypts or signs with a private RSA key of its own, as smart card
   # logins, the one path that would, aren't used. Look again when rsa 0.10 is released or IronRDP moves on.
   { id = "RUSTSEC-2023-0071", reason = "rsa has no fix; IronRDP's client uses only the server's public key" },
+  # Wrong results from curve25519-dalek's AVX-512 code. It comes in through IronRDP, whose picky wants exactly the
+  # version 5.0.0-rc.1, so the fixed 5.1.0 can't be taken. That version has the AVX-512 code only when built with a
+  # nightly Rust and --cfg curve25519_dalek_backend="unstable_avx512": SuperXTerminal is built with stable Rust and
+  # never sets it. Look again when IronRDP takes a newer picky.
+  { id = "RUSTSEC-2026-0620", reason = "picky pins the version; the AVX-512 code isn't built with stable Rust" },
 ]
 
 [bans]

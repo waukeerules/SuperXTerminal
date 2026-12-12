@@ -16,6 +16,9 @@
  * clipboard), document, bell, tab, openInPutty (only while config.putty isn't false), special (a Special Command, when config.specials offers it), openLink (a link Ctrl+clicked), pref, cleared (the screen was cleared
  * here; Windows' pseudo console keeps its own copy, whose redraw after a resize the page drops: dropConptyRedraw).
  *
+ * With Wrap Lines off the view pans along long lines (applyPan); edgePan.js pans it while a selection is dragged
+ * to the left or right edge.
+ *
  * xterm.js add-ons: web links (Ctrl+click opens) and WebGL drawing (Options > Terminal > Drawing; the DOM renderer
  * takes over without it).
  */
@@ -2217,6 +2220,16 @@
         // without wrapping: the side-to-side scroll bar, sideways wheel or trackpad, and Shift+wheel pan the view
         var bar = document.getElementById('hscroll');
         bar.addEventListener('scroll', function () { if (bar.scrollLeft !== pan) { applyPan(bar.scrollLeft); } });
+        // and a selection dragged to the left or right edge pans that way, as xterm.js scrolls one dragged up or down
+        window.SpEdgePan.attach({
+            element: element,
+            active: wide,
+            pan: function () { return pan; },
+            applyPan: applyPan,
+            cellWidth: cellWidth,
+            visibleWidth: visibleWidth,
+            selecting: function () { return term.hasSelection(); }
+        });
         element.addEventListener('wheel', function (e) {
             if (!wide() || e.ctrlKey) { return; }
             var dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : (e.shiftKey ? e.deltaY : 0);

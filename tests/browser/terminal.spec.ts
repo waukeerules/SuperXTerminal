@@ -88,6 +88,40 @@ test.describe("Wrap Lines off", () => {
     const expected = ("0123456789".repeat(20)).slice(first, first + 10);
     expect(await page.evaluate(() => (window as any).terminalDev.term.getSelection())).toBe(expected);
   });
+
+  test("pans along a line while a selection is held past the right edge, and back past the left", async ({ page }) => {
+    const line = "0123456789".repeat(28);
+    await feed(page, "\x1b[2J\x1b[H" + line + "\r\n");
+    await expect.poll(() => page.evaluate(() => (window as any).terminalDev.term.buffer.active.cursorY)).toBe(1);
+    const box = (await page.locator("#terminal").boundingBox())!;
+    const y = box.y + 8;
+    // press at the start of the row, drag past the right edge and hold there
+    await page.mouse.move(box.x + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width + 40, y, { steps: 5 });
+    await expect.poll(() => pan(page), { timeout: 5000 }).toBeGreaterThan(400);
+    // the selection grew with the view: it reaches columns that didn't show when the drag began
+    await expect.poll(async () => ((await page.evaluate(() => (window as any).terminalDev.term.getSelection())) as string).length).toBeGreaterThan(150);
+    // held past the left edge, the view pans back
+    const panned = await pan(page);
+    await page.mouse.move(box.x - 40, y, { steps: 5 });
+    await expect.poll(() => pan(page), { timeout: 5000 }).toBeLessThan(panned);
+    await page.mouse.up();
+    // let go, it stays where it is
+    const after = await pan(page);
+    await page.waitForTimeout(200);
+    expect(await pan(page)).toBe(after);
+  });
+
+  test("a click near the right edge doesn't pan", async ({ page }) => {
+    await feed(page, "\x1b[2J\x1b[H" + "0123456789".repeat(28) + "\r\n");
+    const box = (await page.locator("#terminal").boundingBox())!;
+    await page.mouse.move(box.x + box.width - 20, box.y + 8);
+    await page.mouse.down();
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    expect(await pan(page)).toBe(0);
+  });
 });
 
 test.describe("a double-click on a word", () => {

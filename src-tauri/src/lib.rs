@@ -46,6 +46,7 @@ mod putty_reg;
 mod rdp;
 mod rdp_clipboard;
 mod rdp_drives;
+mod rdp_kerberos;
 mod rdp_options;
 mod rdp_sound;
 mod rdp_win_keys;

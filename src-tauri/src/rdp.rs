@@ -18,7 +18,7 @@ use ironrdp_pdu::input::MousePdu;
 use serde::Serialize;
 use smallvec::smallvec;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::mpsc;
 
 use crate::sessions::Store;
@@ -226,7 +226,14 @@ pub fn rdp_open(
     let retina = options.retina == Some(true) && !fixed;
     let (width, height, scale) = desktop_size(options, width, height, scale);
     let clipboard = (options.clipboard != Some(false)).then(crate::rdp_clipboard::Shared::default);
-    let config = connection(&target, &password, (width, height, scale), clipboard.as_ref())?;
+    // Kerberos where the domain has it (rdp_kerberos.rs), and the same connection with NTLM for when it fails
+    let kerberos = crate::rdp_kerberos::config(&target.host, target.domain.as_deref(), &target.username);
+    let desktop = (width, height, scale);
+    let mut with_ntlm = match &kerberos {
+        Some(_) => Some(connection(&target, &password, desktop, clipboard.as_ref(), None)?),
+        None => None,
+    };
+    let config = connection(&target, &password, desktop, clipboard.as_ref(), kerberos)?;
     let (output, mut events) = mpsc::channel(32);
     let client = RdpClient::new(config, output);
     let input = client.input_sender();
@@ -239,6 +246,7 @@ pub fn rdp_open(
     send_json(&on_event, &RdpEvent::Connecting { host: address.clone() });
 
     run(client, rdp_id)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         let mut last: Vec<u32> = Vec::new();
         let (mut last_w, mut last_h) = (0u16, 0u16);
@@ -288,6 +296,15 @@ pub fn rdp_open(
                 }
                 RdpOutputEvent::ConnectionFailure(error) => {
                     crate::applog::warn(format!("Remote Desktop to {address} failed: {}", with_causes(&error)));
+                    if crate::rdp_kerberos::kerberos_failed(&error)
+                        && let Some(config) = with_ntlm.take()
+                        && let Some((client, again)) = connect_again(&app.state::<Rdps>(), rdp_id, config)
+                        && run(client, rdp_id).is_ok()
+                    {
+                        crate::applog::info(format!("Remote Desktop to {address} tries again with NTLM"));
+                        events = again;
+                        continue;
+                    }
                     send_json(&on_event, &RdpEvent::Ended { reason: plain_failure(&with_causes(&error)), clean: false });
                     break;
                 }
@@ -307,12 +324,13 @@ pub fn rdp_open(
 }
 
 /// The connection to `target` as IronRDP's client engine takes it: the login, a desktop of this width, height and scale,
-/// and the channels for the clipboard, sound and drives.
+/// and the channels for the clipboard, sound and drives. With `kerberos` the login is offered by it, else by NTLM alone.
 fn connection(
     target: &Target,
     password: &str,
     (width, height, scale): (u16, u16, u32),
     clipboard: Option<&crate::rdp_clipboard::Shared>,
+    kerberos: Option<ironrdp_connector::credssp::KerberosConfig>,
 ) -> Result<Config, String> {
     let address = format!("{}:{}", target.host, target.port);
     let options = &target.options;
@@ -341,6 +359,9 @@ fn connection(
         .with_compression(false);
     if let Some(domain) = &target.domain {
         builder = builder.with_domain(domain.clone());
+    }
+    if let Some(kerberos) = kerberos {
+        builder = builder.with_kerberos_config(kerberos);
     }
     // this computer's clipboard, as this channel's own backend in place of the engine's (rdp_clipboard.rs says why)
     builder = builder.with_clipboard(ironrdp_client::config::ClipboardType::Disable);
@@ -400,6 +421,20 @@ fn run(client: RdpClient, rdp_id: u32) -> Result<(), String> {
         })
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Make the connection of a session that's open again, with `config`: its input and clipboard go to the new one.
+/// Returns the engine to [`run`] and its events, or None when the tab was closed meanwhile.
+fn connect_again(rdps: &Rdps, rdp_id: u32, config: Config) -> Option<(RdpClient, mpsc::Receiver<RdpOutputEvent>)> {
+    let (output, events) = mpsc::channel(32);
+    let client = RdpClient::new(config, output);
+    let mut sessions = rdps.sessions.lock().unwrap();
+    let session = sessions.get_mut(&rdp_id)?;
+    session.input = client.input_sender();
+    if let Some(shared) = &session.clipboard {
+        *shared.sender.lock().unwrap() = Some(client.input_sender());
+    }
+    Some((client, events))
 }
 
 /// What the sound channel (RDPSND) of a session does with the remote computer's sound
@@ -463,7 +498,9 @@ fn with_causes(error: &dyn std::error::Error) -> String {
 /// A failure as the user can act on it
 fn plain_failure(error: &str) -> String {
     let lower = error.to_lowercase();
-    if lower.contains("logon") || lower.contains("credssp") || lower.contains("authentication") || lower.contains("0xc000006d") {
+    if let Some(refused) = crate::rdp_kerberos::ntlm_refused(error) {
+        refused
+    } else if lower.contains("logon") || lower.contains("credssp") || lower.contains("authentication") || lower.contains("0xc000006d") {
         format!("The login was refused: check the username and password. ({error})")
     } else if lower.contains("connection refused") || lower.contains("timed out") || lower.contains("no route") {
         format!("The computer couldn't be reached on the Remote Desktop port. ({error})")
@@ -896,6 +933,54 @@ mod tests {
         let packet = frame(&new, 6, 4, (2, 1, 3, 2));
         assert_eq!(&packet[..4], FRAME);
         assert_eq!(packet.len(), 16 + 3 * 2 * 4);
+    }
+
+    #[test]
+    fn a_computer_that_refuses_ntlm_isnt_told_as_a_wrong_password() {
+        let refused = "[CredSSP] CredSSP: InvalidToken: CredSSP server returned an error status; status is NSTATUS code 0x80090302";
+        let told = plain_failure(refused);
+        assert!(told.contains("Kerberos") && told.contains(refused), "{told}");
+        assert!(!told.contains("check the username and password"), "{told}");
+        // a wrong password still is
+        let wrong = plain_failure("[CredSSP] CredSSP: InvalidToken: status is NSTATUS code 0xc000006d");
+        assert!(wrong.contains("check the username and password"), "{wrong}");
+    }
+
+    /// A session to server.corp.local with the default options
+    fn corp_target() -> Target {
+        Target {
+            host: "server.corp.local".into(),
+            port: 3389,
+            domain: None,
+            username: "me@corp.local".into(),
+            password: None,
+            options: crate::rdp_options::RdpOptions::default(),
+        }
+    }
+
+    #[test]
+    fn a_connection_logs_in_with_kerberos_only_when_its_given() {
+        let kerberos = ironrdp_connector::credssp::KerberosConfig::new(Some("tcp://dc.corp.local:88".into()), "me".into()).unwrap();
+        let connect = |kerberos| connection(&corp_target(), "secret", (800, 600, 100), None, kerberos).unwrap();
+        assert!(connect(Some(kerberos)).kerberos_config().is_some());
+        assert!(connect(None).kerberos_config().is_none());
+    }
+
+    #[test]
+    fn a_connection_made_again_takes_the_tabs_input_unless_the_tab_was_closed() {
+        let rdps = Rdps::default();
+        let config = || connection(&corp_target(), "secret", (800, 600, 100), None, None).unwrap();
+        assert!(connect_again(&rdps, 1, config()).is_none(), "the tab was closed");
+
+        let (input, first) = mpsc::unbounded_channel();
+        drop(first);
+        let clipboard = Some(crate::rdp_clipboard::Shared::default());
+        rdps.sessions.lock().unwrap().insert(1, Session { input, window: "main".into(), clipboard, fixed: false, retina: false });
+        let _again = connect_again(&rdps, 1, config()).expect("the tab is open");
+        let sessions = rdps.sessions.lock().unwrap();
+        assert!(!sessions[&1].input.is_closed());
+        let sender = sessions[&1].clipboard.as_ref().unwrap().sender.lock().unwrap();
+        assert!(sender.as_ref().is_some_and(|s| s.same_channel(&sessions[&1].input)));
     }
 
     /// The connection sequence a terminal server's PDUs are fed to, as IronRDP's client engine drives it, standing at

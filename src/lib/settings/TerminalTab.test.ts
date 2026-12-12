@@ -1,5 +1,6 @@
 // Settings > Terminal. Word delimiters: the characters a double-click's word ends at, typed in a box, saved as
 // typed less its spaces and repeats, and put back by Default.
+// Paste on right-click: off unless ticked, and saved for the terminals to follow.
 // Built-in highlighting rules: ticked unless turned off; unticking it saves the preference,
 // takes the app's own rule sets out of Highlighting's list, and puts Highlighting back to Automatic when it was on
 // one of them. The app's bundled rule sets are stood in for by `fetch`, the user's folder by mockIPC's
@@ -47,6 +48,18 @@ const highlightingList = () => screen.getByLabelText("Highlighting") as HTMLSele
 const offered = () => within(highlightingList()).getAllByRole("option").map((o) => o.textContent).slice(2);
 /** The Built-in highlighting rules tick box */
 const builtIn = () => screen.getByRole("checkbox", { name: /Built-in highlighting rules/ }) as HTMLInputElement;
+
+describe("Settings > Terminal > Paste on right-click", () => {
+  it("is off until it's ticked, and unticked leaves nothing in the settings", async () => {
+    const user = userEvent.setup();
+    render(TerminalTab);
+    const box = screen.getByRole<HTMLInputElement>("checkbox", { name: /Paste on right-click/ });
+    expect(box.checked).toBe(false);
+    await user.click(box);
+    await user.click(box);
+    expect(saved).toEqual([{ rightClickPaste: "true" }, {}]);
+  });
+});
 
 describe("Settings > Terminal > Word delimiters", () => {
   /** The box the delimiters are typed in, and the button that puts back the ones the app comes with */

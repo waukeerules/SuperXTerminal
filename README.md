@@ -204,6 +204,7 @@ off, the tabs go back to the splits they had, or join into one group, as Setting
 - Highlighting rules for Cisco, Junos and generic output, chosen per tab, session or folder.
 - Wrap Lines on or off. With it off, long lines stay whole, a scroll bar pans along them, and the view follows the
   cursor as you type.
+- Paste on right-click, as in PuTTY, if you turn it on; Ctrl+right-click then opens the menu.
 - Find, Search Output, Highlighted Output (the tab's output in Monaco), and Compare Output between two tabs.
 - Server load: a Linux server's CPU, memory, disk and network traffic in the status bar, with a 15-minute graph (a
   profile setting, off by default).

@@ -19,6 +19,8 @@
  * With Wrap Lines off the view pans along long lines (applyPan); edgePan.js pans it while a selection is dragged
  * to the left or right edge.
  *
+ * With Paste on Right-Click on, the right button pastes and Ctrl+right-click opens the menu (rightClick.js).
+ *
  * xterm.js add-ons: web links (Ctrl+click opens) and WebGL drawing (Options > Terminal > Drawing; the DOM renderer
  * takes over without it).
  */
@@ -981,6 +983,11 @@
         return loadPref(name) !== 'false';
     }
 
+    /** Whether the right button pastes (rightClick.js): off unless chosen, unlike the preferences prefOn is for */
+    function rightClickPastes() {
+        return loadPref('rightClickPaste') === 'true';
+    }
+
     /**
      * Put a background on part of a buffer line (find and selection matches)
      * @returns {{marker, decoration}|null} to pass to unmark
@@ -1416,6 +1423,7 @@
             { label: 'Cursor', items: cursorItems },
             '-',
             { label: 'Copy on Select', checked: prefOn('copyOnSelect'), action: function () { togglePref('copyOnSelect'); } },
+            { label: 'Paste on Right-Click', key: 'Ctrl+Right-Click: Menu', checked: rightClickPastes(), action: function () { savePref('rightClickPaste', !rightClickPastes()); } },
             { label: 'Mark Matches of Selection', checked: prefOn('markMatches'), action: function () { togglePref('markMatches'); markSelectionMatches(); } },
             { label: 'Wrap Lines', checked: wrapping(), action: function () { togglePref('wrap'); applyWrap(); } },
             { label: 'Line Numbers', checked: loadPref('lineNumbers') === 'true', action: function () { savePref('lineNumbers', loadPref('lineNumbers') === 'true' ? 'false' : 'true'); drawNumbers(); } },
@@ -2197,10 +2205,12 @@
             e.stopPropagation();
             stepFontSize(e.deltaY < 0 ? 1 : -1);
         }, { capture: true, passive: false });
-        element.addEventListener('contextmenu', function (e) {
-            e.preventDefault();
-            restoreSelection();
-            if (hostMenu) { showHostMenu(e.clientX, e.clientY); } else { showMenu(e.clientX, e.clientY); }
+        window.SpRightClick.attach({
+            element: element,
+            pastes: rightClickPastes,
+            mouseTaken: function () { return term.modes.mouseTrackingMode !== 'none'; },
+            paste: function () { restoreSelection(); hideMenu(); paste(); },
+            openMenu: function (x, y) { restoreSelection(); if (hostMenu) { showHostMenu(x, y); } else { showMenu(x, y); } }
         });
         // middle-click pastes, as in PuTTY when the right button opens a menu
         element.addEventListener('auxclick', function (e) {

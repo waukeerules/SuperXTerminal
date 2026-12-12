@@ -36,6 +36,8 @@ export const PREF_DEFAULTS: Record<string, string> = {
   /** "profile", "visual", "sound" or "none" */
   bell: "profile",
   copyOnSelect: "true",
+  /** "true": a right-click in the terminal pastes, as PuTTY's does, and Ctrl+right-click opens the menu */
+  rightClickPaste: "false",
   /**
    * The characters a word ends at when it's double-clicked, besides a space (always one): xterm.js's own by default.
    * With # added, a double-click on a switch's "sw1#show" selects "show"; with ( and ) taken out, "sw1(config)" whole.

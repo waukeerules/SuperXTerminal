@@ -2,13 +2,16 @@
 // and typed only on Paste, as it stands in the window's box; Cancel and Escape type nothing. It's what stands between
 // a clipboard that turned out to hold a whole configuration and the switch in the tab. Tested as the tab uses it:
 // `checkPaste` is what PageHost waits on before it lets the page paste, and the window is the real one, rendered and
-// clicked. The terminal's preferences are set straight in the settings store, so nothing of the Rust side is needed.
-import { afterEach, describe, expect, it } from "vitest";
+// clicked. Also Enter pasting as the window comes, its wait between lines, and Don't ask again. The terminal's preferences are set straight in the settings store, and the Rust side's settings_save is stood in for by mockIPC.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { render, screen } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import PasteCheck from "./PasteCheck.svelte";
-import { checkPaste, pasteLineCount, pasting } from "./pasting.svelte";
+import { checkPaste, pasteLineCount, pasting, type Paste } from "./pasting.svelte";
 import { settings } from "../settings/store.svelte";
+
+beforeEach(() => mockIPC((cmd, args) => (cmd === "settings_save" ? (args as { settings: unknown }).settings : null)));
 
 afterEach(() => {
   pasting.current = null;
@@ -16,9 +19,9 @@ afterEach(() => {
 });
 
 /** What a paste came to: "waiting" until the window is answered, then the text typed, or null for nothing */
-function outcome(paste: Promise<string | null>): () => string | null {
+function outcome(paste: Promise<Paste | null>): () => string | null {
   let result: string | null = "waiting";
-  void paste.then((text) => (result = text));
+  void paste.then((checked) => (result = checked && checked.text));
   return () => result;
 }
 
@@ -85,12 +88,95 @@ describe("A paste of several lines", () => {
   });
 });
 
+describe("The Paste window's keyboard", () => {
+  it("is on Paste as it comes, so Enter pastes", async () => {
+    const user = userEvent.setup();
+    render(PasteCheck);
+    const typed = outcome(checkPaste("conf t\nend", "core-sw1"));
+    await screen.findByRole("dialog");
+    await expect.poll(() => document.activeElement).toBe(screen.getByRole("button", { name: "Paste" }));
+    await user.keyboard("{Enter}");
+    await expect.poll(typed).toBe("conf t\r\nend");
+  });
+
+  it("pastes and cancels from the editor too, and types Windows' line breaks there as one Enter each", async () => {
+    render(PasteCheck);
+    /** The editor's page saying something to the window, as Monaco's page does */
+    const editor = (message: Record<string, unknown>) => {
+      const frame = document.querySelector("iframe")!;
+      const tab = new URL(frame.src, location.href).searchParams.get("tab");
+      window.dispatchEvent(new MessageEvent("message", { data: { channel: "sxt-page", tab, message }, source: frame.contentWindow }));
+    };
+    const typed = outcome(checkPaste("conf t\nend", "core-sw1"));
+    await screen.findByRole("dialog");
+    editor({ type: "change", text: "conf t\r\nshow clock\r\nend" });
+    editor({ type: "submit" });
+    await expect.poll(typed).toBe("conf t\r\nshow clock\r\nend");
+
+    const cancelled = outcome(checkPaste("a\nb", "core-sw1"));
+    await screen.findByRole("dialog");
+    editor({ type: "cancel" });
+    await expect.poll(cancelled).toBeNull();
+  });
+
+  it("still cancels with Enter on Cancel", async () => {
+    const user = userEvent.setup();
+    render(PasteCheck);
+    const typed = outcome(checkPaste("conf t\nend", "core-sw1"));
+    await screen.findByRole("dialog");
+    await expect.poll(() => document.activeElement).toBe(screen.getByRole("button", { name: "Paste" }));
+    await user.tab();
+    await user.keyboard("{Enter}");
+    await expect.poll(typed).toBeNull();
+  });
+});
+
+describe("The Paste window's choices", () => {
+  /** Paste two lines, doing `choose` in the window first; what came of it */
+  async function pasteAfter(choose: (user: ReturnType<typeof userEvent.setup>) => Promise<void>, button = "Paste"): Promise<Paste | null> {
+    const user = userEvent.setup();
+    const paste = checkPaste("a\nb", "core-sw1");
+    await screen.findByRole("dialog");
+    await choose(user);
+    await user.click(screen.getByRole("button", { name: button }));
+    return paste;
+  }
+  const slow = () => screen.getByRole("checkbox", { name: /Slow down/ });
+  const wait = () => screen.getByRole("spinbutton", { name: "Milliseconds between lines" }) as HTMLInputElement;
+
+  it("wait between this paste's lines as long as typed there, and the next one's as Settings > Terminal says", async () => {
+    settings.terminalPrefs = { pasteLineDelay: "20" };
+    render(PasteCheck);
+    const slowed = await pasteAfter(async (user) => {
+      expect(wait().disabled).toBe(true);
+      await user.click(slow());
+      expect(wait().value).toBe("20");
+      await user.clear(wait());
+      await user.type(wait(), "150");
+    });
+    expect(slowed?.lineDelay).toBe(150);
+    expect((await pasteAfter(async () => {}))?.lineDelay).toBe(20);
+    expect((await checkPaste("one line", "core-sw1"))?.lineDelay).toBe(20);
+  });
+
+  it("stop the window coming again once Don't ask again is pasted with, not when it's cancelled", async () => {
+    render(PasteCheck);
+    const never = async (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
+    await pasteAfter(never, "Cancel");
+    expect(settings.terminalPrefs).toEqual({});
+    await pasteAfter(never);
+    await expect.poll(() => settings.terminalPrefs).toEqual({ pasteLines: "0" });
+    expect((await checkPaste("a\nb", "core-sw1"))?.text).toBe("a\nb");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("A paste that isn't checked", () => {
   it("is one line, which is typed at once as it is", async () => {
     render(PasteCheck);
     // a line break at the end doesn't make it two
     for (const text of ["show version", "show version\n", "show version\r\n"]) {
-      expect(await checkPaste(text, "core-sw1")).toBe(text);
+      expect((await checkPaste(text, "core-sw1"))?.text).toBe(text);
     }
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -98,14 +184,14 @@ describe("A paste that isn't checked", () => {
   it("has fewer lines than Settings > Terminal asks for, or any number with 0 there", async () => {
     render(PasteCheck);
     settings.terminalPrefs = { pasteLines: "3" };
-    expect(await checkPaste("a\nb", "core-sw1")).toBe("a\nb");
+    expect((await checkPaste("a\nb", "core-sw1"))?.text).toBe("a\nb");
     const three = outcome(checkPaste("a\nb\nc", "core-sw1"));
     await screen.findByRole("dialog");
     expect(three()).toBe("waiting");
     pasting.current = null;
 
     settings.terminalPrefs = { pasteLines: "0" };
-    expect(await checkPaste("a\nb\nc\nd", "core-sw1")).toBe("a\nb\nc\nd");
+    expect((await checkPaste("a\nb\nc\nd", "core-sw1"))?.text).toBe("a\nb\nc\nd");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

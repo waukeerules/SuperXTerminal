@@ -260,3 +260,50 @@ test("colours a script's words in a theme of your own's script colours, and Mona
   // a number, which the theme leaves alone: Monaco's own Dark's
   expect(await colourOf("500")).toBe("rgb(181, 206, 168)");
 });
+
+test("gives a dialog that asks for them Ctrl+Enter and Escape, and keeps them otherwise", async ({ page }) => {
+  await openScript(page, "conf t\nend", { language: "plain" });
+  const asked = () => page.evaluate(() => (window as any).sent.map((m: any) => m.type).filter((t: string) => t === "submit" || t === "cancel"));
+  const focus = () => page.evaluate(() => (window as any).scriptDev.message({ type: "focus" }));
+  await focus();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => (window as any).scriptDev.message({ type: "set", text: "conf t\nend", language: "plain", wrap: false, dark: true, dialogKeys: true }));
+  await focus();
+  await page.keyboard.press("Control+Enter");
+  await expect.poll(asked).toEqual(["submit"]);
+  // the find bar's Escape closes it; the next is the dialog's
+  await page.evaluate(() => (window as any).scriptDev.editor.getAction("actions.find").run());
+  await expect(page.locator(".find-widget.visible")).toBeVisible();
+  await focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".find-widget.visible")).toHaveCount(0);
+  expect(await asked()).toEqual(["submit"]);
+  await page.keyboard.press("Escape");
+  await expect.poll(asked).toEqual(["submit", "cancel"]);
+  expect(await page.evaluate(() => (window as any).scriptDev.editor.getValue())).toBe("conf t\nend");
+});
+
+test("starts on another text from its top with the find bar closed, leaving the keyboard where it is and telling no change", async ({ page }) => {
+  await openScript(page, Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n"), { language: "plain" });
+  await page.evaluate(() => {
+    const { editor } = (window as any).scriptDev;
+    editor.revealLine(200);
+    editor.getAction("actions.find").run();
+  });
+  await expect(page.locator(".find-widget.visible")).toBeVisible();
+  await page.evaluate(() => {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.id = "elsewhere";
+    button.focus();
+    (window as any).sent.length = 0;
+    (window as any).scriptDev.message({ type: "start", text: "conf t\nend" });
+  });
+  await expect(page.locator(".find-widget.visible")).toHaveCount(0);
+  await expect(page.locator(".view-line")).toHaveCount(2);
+  await expect(page.locator("#elsewhere")).toBeFocused();
+  expect(await page.evaluate(() => (window as any).scriptDev.editor.getScrollTop())).toBe(0);
+  expect(await page.evaluate(() => (window as any).sent)).toEqual([]);
+  // typing after that is told as before
+  await page.evaluate(() => (window as any).scriptDev.message({ type: "insert", text: "x" }));
+  await expect.poll(() => page.evaluate(() => (window as any).sent.at(-1))).toEqual({ type: "change", text: "xconf t\nend" });
+});

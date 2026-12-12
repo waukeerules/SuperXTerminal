@@ -51,6 +51,8 @@ export const PREF_DEFAULTS: Record<string, string> = {
   lineNumbers: "false",
   /** A paste of this many lines or more is checked first; "0" never */
   pasteLines: "2",
+  /** Milliseconds to wait between the lines of a paste, for devices that drop what comes too fast; "0" for none */
+  pasteLineDelay: "0",
   /** Lines kept; "0" for unlimited */
   scrollback: "10000",
   /** "profile" (the PuTTY profile's Backspace, Home/End and function keys) or "xterm" */

@@ -1,7 +1,8 @@
-// Puts the app's main window (src/App.svelte) on a test page, for tests/browser/window.spec.ts: the page imports
+// Puts the app's main window (src/App.svelte) on a test page, for tests/browser/window.spec.ts and paste.spec.ts: the page imports
 // this through the browser tests' Vite server, which compiles the window as the app's does, with its styles, so a
 // test sees what's shown and hidden as the app would. The Rust side is stood in for with Tauri's mockIPC: the
-// settings given here, one saved session, and nothing for everything else, so no tab's session ever starts.
+// settings given here, one saved session, and nothing for everything else, so no tab's session ever starts unless a
+// test asks for that.
 import { mount } from "svelte";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import "virtual:dockview.css";
@@ -14,9 +15,11 @@ const sent: string[] = [];
 /**
  * Show the main window with these settings over the app's own (`sessionsAutoHide` folds the Sessions pane to its
  * edge tab).
+ * @param system What the system has: the clipboard's text (none unless given), and whether a tab's session starts, with no
+ *   output (on the Mac a terminal has its settings only then)
  * @returns `sent`: the commands the window has sent the Rust side
  */
-export function showWindow(settings: Record<string, unknown>) {
+export function showWindow(settings: Record<string, unknown>, system: { clipboard?: string; starts?: boolean } = {}) {
   mockWindows("main");
   let kept: Record<string, unknown> = { settingsFolder: "/team", iconSize: 20, sessionsPaneWidth: 300, ...settings };
   mockIPC((cmd, args) => {
@@ -33,6 +36,12 @@ export function showWindow(settings: Record<string, unknown>) {
     if (cmd === "buttonbars_load") return [{ name: "Default", buttons: [], tabIcons: [] }];
     if (["ui_themes_load", "requests_take", "icons_custom", "variables_list", "variables_built_in"].includes(cmd)) return [];
     if (cmd === "highlighting_load") return { ruleSets: [], themes: [], problems: [] };
+    if (cmd === "pty_open" && system.starts) {
+      const tab = (args as { onEvent: { onmessage: (event: unknown) => void } }).onEvent;
+      setTimeout(() => tab.onmessage({ type: "started", local: true, look: { cursor: "block", blink: true, bell: "visual", rules: "" }, link: "pty" }));
+      return 1;
+    }
+    if (cmd === "clipboard_text") return system.clipboard ?? "";
     if (cmd === "sessions_files_changed") return false;
     if (cmd === "plugin:app|version") return "0.0.0";
     return null;

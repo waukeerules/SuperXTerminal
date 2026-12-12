@@ -371,6 +371,40 @@
         return 'sxt-own';
     }
 
+    /**
+     * Give the dialog around the box (the Paste window) its own keys while the box has the keyboard, as they don't
+     * reach it from this page: Cmd+Enter or Ctrl+Enter ("submit"), and Escape ("cancel") once it has nothing of
+     * Monaco's own to close. Other dialogs don't ask, and Cmd+Enter stays Monaco's there
+     */
+    function giveDialogKeys() {
+        var submit = function () { post({ type: 'submit' }); };
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, submit);
+        editor.addCommand(monaco.KeyMod.WinCtrl | monaco.KeyCode.Enter, submit);
+        editor.addCommand(monaco.KeyCode.Escape, function () { post({ type: 'cancel' }); },
+            '!findWidgetVisible && !editorHasSelection && !editorHasMultipleSelections');
+    }
+
+    /** Set while the window's own text is put in the box: only the user's changes are told to it */
+    var fromWindow = false;
+
+    /**
+     * Put the window's text in the box. It isn't sent back as a change: on its way there it could pass the window's
+     * next text, which it would then replace
+     */
+    function setText(text) {
+        fromWindow = true;
+        try { editor.getModel().setValue(text || ''); } finally { fromWindow = false; }
+    }
+
+    /** Close the find bar without the keyboard going to the box, as Monaco has it do: it may be a button's by now */
+    function closeFind() {
+        var find = editor.getContribution('editor.contrib.findController');
+        if (!find || !find.getState().isRevealed) { return; }
+        var focus = editor.focus;
+        editor.focus = function () {};
+        try { find.closeFindWidget(); } finally { editor.focus = focus; }
+    }
+
     /** One message from the main window */
     function onMessage(message) {
         if (!message || !editor) { return; }
@@ -380,11 +414,19 @@
                 monaco.editor.setModelLanguage(model, languageOf(message.language));
                 editor.updateOptions({ wordWrap: message.wrap ? 'on' : 'off' });
                 monaco.editor.setTheme(theme(message.dark, message.colors));
-                if (model.getValue() !== message.text) { model.setValue(message.text || ''); }
+                if (model.getValue() !== message.text) { setText(message.text); }
+                if (message.dialogKeys) { giveDialogKeys(); }
                 break;
             case 'text':
                 // only when it differs, so the cursor stays put while the user types
-                if (model.getValue() !== message.text) { model.setValue(message.text || ''); }
+                if (model.getValue() !== message.text) { setText(message.text); }
+                break;
+            // another text in a box kept for the next (the Paste window): from its top, nothing left of the last
+            case 'start':
+                setText(message.text);
+                closeFind();
+                editor.setPosition({ lineNumber: 1, column: 1 });
+                editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
                 break;
             case 'insert': {
                 var selection = editor.getSelection();
@@ -457,7 +499,7 @@
             quickSuggestions: false,
             wordBasedSuggestions: 'off'
         });
-        editor.onDidChangeModelContent(function () { post({ type: 'change', text: editor.getValue() }); });
+        editor.onDidChangeModelContent(function () { if (!fromWindow) { post({ type: 'change', text: editor.getValue() }); } });
         if (host) {
             host.addEventListener('message', function (event) { onMessage(event.data); });
         }

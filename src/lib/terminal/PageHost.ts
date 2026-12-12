@@ -20,6 +20,7 @@ import { holdTunnels, profileTunnels, releaseTunnels, sameTunnels, tunnelNotices
 import { reconnectDelay, retries, sshFailure, type SshFailure } from "./sshFailure";
 import { antiIdleKeys } from "./antiIdle";
 import { running } from "../commands/sending.svelte";
+import { LinePaster } from "./linePaster";
 import { checkPaste } from "./pasting.svelte";
 import { MONOSPACE_FONTS, SERIAL_DEVICES, SYSTEM_KIND, THIS_COMPUTER, type System } from "../platform";
 import { clipboardText } from "../clipboard";
@@ -466,6 +467,7 @@ export class PageHost implements ScriptTarget {
   /** Close the pseudo terminal and stop listening; called when the tab closes */
   dispose(): void {
     this.closed = true;
+    this.paster.stop();
     releaseTunnels(this.tab);
     clipboardOwner.release(this.clipboardHolder);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -540,6 +542,8 @@ export class PageHost implements ScriptTarget {
         if (this.ptyId !== null) await this.resizePty();
         break;
       case "input":
+        // Ctrl+C: what's left of a paste still being typed isn't
+        if (message.data === "\x03") this.paster.stop();
         // the tab asking for a username, before ssh starts
         if (this.typingLogin !== null) {
           this.typeLogin(String(message.data));
@@ -997,8 +1001,14 @@ export class PageHost implements ScriptTarget {
     // several lines are checked first (paste check), as TerminalControl
     const checked = await checkPaste(value, this.title);
     this.post({ type: "focus" });
-    if (checked) this.post({ type: "paste", text: checked });
+    if (checked) this.paster.paste(checked.text, checked.lineDelay);
   }
+
+  /** Types the tab's pastes, as slowly as they're to be, into the session they were made in */
+  private readonly paster = new LinePaster(
+    (text) => this.post({ type: "paste", text }),
+    () => (this.ended ? null : this.ptyId),
+  );
 
   /** The tab's title, for the paste check's question */
   title = "";

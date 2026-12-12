@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { allPrefs, drawnTheme, PREF_DEFAULTS, setPrefs } from "../terminal/prefs";
+  import { MAX_LINE_DELAY } from "../terminal/pasting.svelte";
   import { highlighting } from "../terminal/highlighting";
   import { settings } from "./store.svelte";
   import { MONOSPACE_FONTS } from "../platform";
@@ -208,6 +209,10 @@
     <label>Check pastes of
       <span class="row"><input type="number" min="0" max="10000" value={prefs.pasteLines}
         onchange={(e) => number("pasteLines", e.currentTarget.value, 0, 10000)} /> <span class="hint">lines or more before typing them (0: never)</span></span>
+    </label>
+    <label>Wait between pasted lines
+      <span class="row"><input type="number" min="0" max={MAX_LINE_DELAY} value={prefs.pasteLineDelay}
+        onchange={(e) => number("pasteLineDelay", e.currentTarget.value, 0, MAX_LINE_DELAY)} /> <span class="hint">milliseconds, for devices that drop text sent too fast (0: none)</span></span>
     </label>
     <label>Log time stamps
       <span class="row"><input type="number" min="0" max="3600" step="10" value={prefs.logTimestamps}

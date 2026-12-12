@@ -1,5 +1,6 @@
 <!--
-  The box a script or the text to send is written in, for Edit Button and the Script Editor: Monaco, with SPSL's
+  The box a script or the text to send is written in, for Edit Button and the Script Editor, and the text of a paste
+  in the Paste window: Monaco, with SPSL's
   or Rhai's colours for a script (public/web/script, in an iframe as Highlighted Output is), and a Wrap lines switch
   above it at the right (WrapLines.svelte, kept in the preferences as scriptWrap), or in the dialog's own row
   instead (Edit Button's Icon row: `ownWrap` off). The box fills the space its dialog gives it and has no size handle of its own, so it can't
@@ -30,9 +31,17 @@
      * Monaco's own). Edit Themes… previews the theme being edited with it, as the app's theme isn't that one yet
      */
     look?: { dark: boolean; colors: Record<string, string> | null };
+    /** Whether long lines wrap here, whatever the preference says (the Paste window: never, a line is a row) */
+    wrapLines?: boolean;
+    /**
+     * Cmd+Enter (Ctrl+Enter) and Escape pressed in Monaco, for a dialog that takes them: they don't reach its window
+     * from the box's page. Given together, or not at all. In the plain box the window has the keys itself
+     */
+    onSubmit?: () => void;
+    onCancel?: () => void;
   }
 
-  let { value = $bindable(), language, label, placeholder = "", ownWrap = true, look }: Props = $props();
+  let { value = $bindable(), language, label, placeholder = "", ownWrap = true, look, wrapLines, onSubmit, onCancel }: Props = $props();
 
   /** Light or dark, and a theme's colours: what it's given, else the app's */
   const colours = $derived(look ?? { dark: isDark(), colors: ownThemeColours() });
@@ -45,8 +54,8 @@
   let ready = $state(false);
   /** The text as the page last had it, so its own changes aren't sent back to it */
   let shown = "";
-  /** Whether long lines wrap (Settings' preference, shared by every script box) */
-  const wrap = $derived(pref("scriptWrap") !== "false");
+  /** Whether long lines wrap: as this box is told, else Settings' preference, shared by every script box */
+  const wrap = $derived(wrapLines ?? pref("scriptWrap") !== "false");
 
   /** Send a message to the page */
   function post(message: Record<string, unknown>): void {
@@ -62,10 +71,14 @@
     if (message.type === "ready") {
       ready = true;
       shown = value;
-      post({ type: "set", text: value, language, wrap, ...colours });
+      post({ type: "set", text: value, language, wrap, ...colours, ...(onSubmit && onCancel ? { dialogKeys: true } : {}) });
     } else if (message.type === "change") {
       shown = message.text ?? "";
       value = shown;
+    } else if (message.type === "submit") {
+      onSubmit?.();
+    } else if (message.type === "cancel") {
+      onCancel?.();
     }
   }
   window.addEventListener("message", onMessage);
@@ -90,6 +103,16 @@
     const { dark, colors } = colours;
     if (ready) post({ type: "dark", dark, colors });
   });
+
+  /**
+   * Start the box on another text, as if it had just been opened, for a dialog that keeps its box for the next time
+   * (the Paste window). Set `value` to it as well, which is what a box still loading shows
+   */
+  export function start(text: string): void {
+    if (!ready) return;
+    shown = text;
+    post({ type: "start", text });
+  }
 
   /** Put text at the cursor, in place of what's selected (the SPSL panel's double-click) */
   export function insert(text: string): void {

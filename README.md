@@ -208,7 +208,8 @@ off, the tabs go back to the splits they had, or join into one group, as Setting
 - Find, Search Output, Highlighted Output (the tab's output in Monaco), and Compare Output between two tabs.
 - Server load: a Linux server's CPU, memory, disk and network traffic in the status bar, with a 15-minute graph (a
   profile setting, off by default).
-- Session logs with time stamps, paste checking for multi-line pastes, and watching a tab for activity or silence.
+- Session logs with time stamps, paste checking for multi-line pastes, with a wait between
+  lines for slow devices, and watching a tab for activity or silence.
 
 **Commands and scripts**
 

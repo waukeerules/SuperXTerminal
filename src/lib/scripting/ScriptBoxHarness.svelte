@@ -5,7 +5,7 @@
 <script lang="ts">
   import ScriptBox from "./ScriptBox.svelte";
 
-  let { start = "", language = "spsl" }: { /** The text to start with */ start?: string; /** The box's language */ language?: "spsl" | "rhai" | "plain" } = $props();
+  let { start = "", language = "spsl", ...rest }: { /** The text to start with */ start?: string; /** The box's language */ language?: "spsl" | "rhai" | "plain"; /** A dialog's: no wrapping, and its keys */ wrapLines?: boolean; onSubmit?: () => void; onCancel?: () => void } = $props();
 
   // the first text only: after that the box and the test change it
   // svelte-ignore state_referenced_locally
@@ -28,4 +28,4 @@
   }
 </script>
 
-<ScriptBox bind:this={box} bind:value {language} label="Script" />
+<ScriptBox bind:this={box} bind:value {language} label="Script" {...rest} />

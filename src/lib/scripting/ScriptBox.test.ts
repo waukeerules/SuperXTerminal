@@ -32,8 +32,8 @@ beforeEach(() => {
 });
 
 /** Show the box, recording what it sends its page */
-function open(start: string, language: "spsl" | "plain" = "spsl") {
-  const view = render(Harness, { start, language });
+function open(start: string, language: "spsl" | "plain" = "spsl", more: { wrapLines?: boolean; onSubmit?: () => void; onCancel?: () => void } = {}) {
+  const view = render(Harness, { start, language, ...more });
   const frame = document.querySelector("iframe")!;
   frame.contentWindow!.postMessage = ((envelope: { message: { type: string } }) => sent.push(envelope.message)) as typeof window.postMessage;
   const tab = new URL(frame.src, location.href).searchParams.get("tab");
@@ -80,6 +80,16 @@ describe("the script box", () => {
     await expect.poll(() => sent.filter((m) => m.type === "text")).toEqual([{ type: "text", text: "SENDLINE x" }]);
     harness.insert("SLEEP 1\n");
     expect(sent.at(-1)).toEqual({ type: "insert", text: "SLEEP 1\n" });
+  });
+
+  it("has its page give a dialog that asks for them its keys, and doesn't wrap where it's told not to", async () => {
+    const pressed: string[] = [];
+    const { page } = open("conf t", "plain", { wrapLines: false, onSubmit: () => pressed.push("submit"), onCancel: () => pressed.push("cancel") });
+    page({ type: "ready" });
+    await expect.poll(() => sent[0]).toMatchObject({ type: "set", text: "conf t", language: "plain", wrap: false, dialogKeys: true });
+    page({ type: "submit" });
+    page({ type: "cancel" });
+    expect(pressed).toEqual(["submit", "cancel"]);
   });
 
   it("has Wrap lines above the script, not below it", () => {

@@ -459,6 +459,29 @@ describe("a paste", () => {
     await expect.poll(() => posted.filter((m) => m.type === "paste")).toEqual([{ type: "paste", text: "FastEthernet0/5" }]);
     expect(pageRead).not.toHaveBeenCalled();
   });
+
+  it("waits between its lines as Settings > Terminal says, and Ctrl+C stops what's left of it", async () => {
+    settings.terminalPrefs = { pasteLines: "0", pasteLineDelay: "60" };
+    try {
+      host = new PageHost("t1", frame, { kind: "session", store: "saved", id: "Lab/sw1" }, false, null, () => {}, () => {});
+      page({ type: "ready" });
+      await expect.poll(() => channel).not.toBeNull();
+      (channel!.onmessage as (e: unknown) => void)({ type: "started", local: false, look: { cursor: "block", blink: true, bell: "visual", rules: "", profile: "root" }, link: "pty" });
+      const pasted = () => posted.filter((m) => m.type === "paste").map((m) => m.text);
+      // connected: what's typed reaches the session
+      page({ type: "input", data: "x" });
+      await expect.poll(() => written).toEqual(["x"]);
+      page({ type: "pasteRequest", text: "a\nb\nc\nd" });
+      await expect.poll(pasted).toEqual(["a\n"]);
+      await expect.poll(pasted).toEqual(["a\n", "b\n"]);
+      page({ type: "input", data: "\x03" });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(pasted()).toEqual(["a\n", "b\n"]);
+      expect(written).toEqual(["x", "\x03"]);
+    } finally {
+      settings.terminalPrefs = {};
+    }
+  });
 });
 
 describe("a copy", () => {

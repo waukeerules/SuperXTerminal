@@ -1,5 +1,6 @@
 // The terminal page (public/web/terminal) on its own, as a tab's iframe shows it, fed through its terminalDev hooks:
-// Wrap Lines off and the view following the cursor, panning, full-screen programs, and selecting while panned; and
+// Wrap Lines off and the view following the cursor, panning, full-screen programs (nano's redraw not resizing it),
+// and selecting while panned; and
 // highlighting and Find drawn on the cells their text is in (after wide characters, and across a wrapped line).
 import { expect, test, type Page } from "@playwright/test";
 
@@ -14,6 +15,27 @@ async function openTerminal(page: Page, prefs: Record<string, string>) {
 /** Write output as if the session sent it; the checks after it wait for it to be drawn (expect.poll) */
 async function feed(page: Page, text: string) {
   await page.evaluate((text) => (window as any).terminalDev.feedText(text), text);
+}
+
+/**
+ * What nano 7.2 sends when its terminal is resized (captured over ssh): ncurses leaves the alternate screen and
+ * comes straight back to it, then draws the screen again. Sent in two pieces with a moment between, as the session's
+ * output can arrive split, and the page draws between them
+ */
+async function nanoRedraw(page: Page) {
+  await feed(page, "\x1b[24;1H\x1b[?1049l\x1b[23;0;0t\r\x1b[?1l\x1b>");
+  await page.waitForTimeout(30);
+  await feed(page, "\x1b[?1049h\x1b[22;0;0t\x1b[1;24r\x1b[H\x1b[2J  GNU nano 7.2");
+}
+
+/** Count the terminal's resizes from now on (each one resizes the session, and nano redraws) */
+async function countResizes(page: Page) {
+  await page.evaluate(() => {
+    const w = window as any;
+    w.resizes = 0;
+    w.terminalDev.term.onResize(() => w.resizes++);
+  });
+  return () => page.evaluate(() => (window as any).resizes as number);
 }
 
 /** How many columns the terminal has now */
@@ -70,6 +92,18 @@ test.describe("Wrap Lines off", () => {
     await expect(page.locator("body")).not.toHaveClass(/nowrap/);
     await feed(page, "\x1b[?1049l");
     await expect.poll(() => cols(page)).toBe(300);
+  });
+
+  test("doesn't resize nano as it leaves the full screen for a moment and comes back to redraw", async ({ page }) => {
+    await feed(page, "\x1b[?1049h");
+    await expect.poll(() => cols(page)).toBeLessThan(300);
+    const resizes = await countResizes(page);
+    await nanoRedraw(page);
+    await expect.poll(() => page.evaluate(() => (window as any).terminalDev.term.buffer.active.getLine(0)?.translateToString(true))).toBe("  GNU nano 7.2");
+    // long enough for the page to have refitted, had it been going to
+    await page.waitForTimeout(500);
+    expect(await resizes()).toBe(0);
+    expect(await cols(page)).toBeLessThan(300);
   });
 
   test("selects the text under the mouse while panned", async ({ page }) => {
@@ -330,6 +364,20 @@ test.describe("Line Numbers", () => {
     await expect.poll(() => page.evaluate(() => (window as any).terminalDev.term.cols as number)).toBeGreaterThan(colsBefore);
     await feed(page, "\x1b[?1049l");
     await expect.poll(async () => (await numbers(page))?.slice(0, 3)).toEqual(["1", "2", "3"]);
+  });
+
+  test("don't come back while nano leaves the full screen for a moment to redraw, and so don't resize it", async ({ page }) => {
+    await openTerminal(page, { lineNumbers: "true" });
+    await feed(page, lines(3));
+    await expect.poll(async () => (await numbers(page))?.[0]).toBe("1");
+    await feed(page, "\x1b[?1049h");
+    await expect.poll(() => numbers(page)).toBeNull();
+    const resizes = await countResizes(page);
+    await nanoRedraw(page);
+    await expect.poll(() => page.evaluate(() => (window as any).terminalDev.term.buffer.active.getLine(0)?.translateToString(true))).toBe("  GNU nano 7.2");
+    await page.waitForTimeout(500);
+    expect(await resizes()).toBe(0);
+    expect(await numbers(page)).toBeNull();
   });
 
   test("keep counting as a full scrollback drops its oldest lines", async ({ page }) => {

@@ -300,6 +300,33 @@
         }
     }
 
+    // ---- the full screen ------------------------------------------------------------------------------------------
+
+    /**
+     * The screen the terminal is fitted to: 'normal' for the output, 'alternate' while a full-screen program runs.
+     * It follows xterm.js's own once that has been the same for SCREEN_STILL_MS (screenChanged). The two can differ
+     * in width (Wrap Lines off, the Line Numbers gutter), and nano, like other ncurses programs, answers a resize by
+     * leaving the full screen and coming straight back to redraw it: refitted at once, each of those resized the
+     * session again, nano redrew again, and the tab flickered between the two widths without end.
+     */
+    var screen = 'normal';
+    var screenTimer = null;
+    /** How long xterm.js's screen must stay the same before the terminal is fitted to it; nano's two come together */
+    var SCREEN_STILL_MS = 100;
+
+    /** xterm.js switched screens: fit to the new one once it's still, unless it's back to the one fitted already */
+    function screenChanged() {
+        window.clearTimeout(screenTimer);
+        screenTimer = window.setTimeout(function () {
+            if (term.buffer.active.type === screen) { return; }
+            screen = term.buffer.active.type;
+            // a full-screen program gets the tab's own width, and the wide lines and their numbers come back after it
+            fit();
+            followCursor();
+            scheduleNumbers();
+        }, SCREEN_STILL_MS);
+    }
+
     // ---- wrapping -------------------------------------------------------------------------------------------------
 
     /** Columns when Wrap Lines is off: lines up to this long stay whole, and the view pans along them */
@@ -325,7 +352,7 @@
      * use the alternate screen), which gets the tab's own width so it draws to fit
      */
     function wide() {
-        return !wrapping() && term.buffer.active.type === 'normal';
+        return !wrapping() && screen === 'normal';
     }
 
     /** Width of one cell, in pixels; 0 before the renderer has measured it */
@@ -458,7 +485,7 @@
 
     /** Whether Line Numbers is on (off unless turned on) and the screen is the output's, not a full-screen program's */
     function numbering() {
-        return loadPref('lineNumbers') === 'true' && term.buffer.active.type === 'normal';
+        return loadPref('lineNumbers') === 'true' && screen === 'normal';
     }
 
     /** The scrollback's rows (xterm.js's own list), to know when it's a new one and when it drops rows */
@@ -533,6 +560,8 @@
      * while it runs (less -N numbers its own), and comes back after it.
      */
     function drawNumbers() {
+        // between screens (screenChanged): the gutter stays as it is, so the width doesn't change for a moment's switch
+        if (term.buffer.active.type !== screen) { return; }
         var on = numbering();
         var gutter = document.getElementById('gutter');
         if (!on) {
@@ -2156,7 +2185,7 @@
             cursorShowed = cursorShows();
         });
         // a full-screen program (alternate screen) gets the tab's own width, and the wide lines come back after it
-        term.buffer.onBufferChange(function () { fit(); followCursor(); scheduleNumbers(); });
+        term.buffer.onBufferChange(screenChanged);
         term.onRender(scheduleNumbers);
         term.onResize(function (size) {
             conpty.resizedAt = Date.now();
